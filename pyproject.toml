@@ -7,6 +7,7 @@ name = "fixedpy"
 version = "0.1.0"
 description = "Vectorized exact fixed-point arrays for Python, powered by Odin."
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = []
 
