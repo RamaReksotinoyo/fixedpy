@@ -175,7 +175,12 @@ mul_slice :: proc "contextless" (
 		return .Invalid_Scale
 	}
 	for i in 0 ..< len(a) {
-		v, fits := to_i64_checked(i128(a[i]) * i128(b[i]) * factor)
+		// If the product alone exceeds i64, scaling it up can only overflow further.
+		p, p_fits := to_i64_checked(i128(a[i]) * i128(b[i]))
+		if !p_fits {
+			return .Overflow
+		}
+		v, fits := to_i64_checked(i128(p) * factor)
 		if !fits {
 			return .Overflow
 		}
@@ -237,7 +242,12 @@ mul_scalar :: proc "contextless" (
 		return .Invalid_Scale
 	}
 	for i in 0 ..< len(a) {
-		v, fits := to_i64_checked(i128(a[i]) * s * factor)
+		// If the product alone exceeds i64, scaling it up can only overflow further.
+		p, p_fits := to_i64_checked(i128(a[i]) * s)
+		if !p_fits {
+			return .Overflow
+		}
+		v, fits := to_i64_checked(i128(p) * factor)
 		if !fits {
 			return .Overflow
 		}
@@ -269,11 +279,18 @@ div_slice :: proc "contextless" (
 		if !ok {
 			return .Invalid_Scale
 		}
+		// Beyond this, a * factor exceeds i128. The quotient would then be at least
+		// 2^127 / 2^63 = 2^64, so it could never fit in i64 anyway.
+		limit := max(i128) / factor
 		for i in 0 ..< len(a) {
 			if b[i] == 0 {
 				return .Division_By_Zero
 			}
-			q, err := div_round_i128(i128(a[i]) * factor, i128(b[i]), mode)
+			n := i128(a[i])
+			if n > limit || n < -limit {
+				return .Overflow
+			}
+			q, err := div_round_i128(n * factor, i128(b[i]), mode)
 			if err != .Ok {
 				return err
 			}
@@ -333,8 +350,15 @@ div_scalar :: proc "contextless" (
 		if !ok {
 			return .Invalid_Scale
 		}
+		// Beyond this, a * factor exceeds i128. The quotient would then be at least
+		// 2^127 / 2^63 = 2^64, so it could never fit in i64 anyway.
+		limit := max(i128) / factor
 		for i in 0 ..< len(a) {
-			q, err := div_round_i128(i128(a[i]) * factor, s, mode)
+			n := i128(a[i])
+			if n > limit || n < -limit {
+				return .Overflow
+			}
+			q, err := div_round_i128(n * factor, s, mode)
 			if err != .Ok {
 				return err
 			}

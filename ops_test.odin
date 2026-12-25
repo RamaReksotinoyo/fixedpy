@@ -46,3 +46,24 @@ test_mul_div_quantize :: proc(t: ^testing.T) {
 	d_out: [1]i64
 	testing.expect_value(t, div_slice(d_in[:], 2, d_zero[:], 2, d_out[:], 2, .Half_Up), Error_Code.Division_By_Zero)
 }
+
+@(test)
+test_i128_intermediate_overflow :: proc(t: ^testing.T) {
+	out: [1]i64
+
+	// 2^62 * 2^62 * 10^18 wraps i128 to 0 if unchecked.
+	big := [?]i64{1 << 62}
+	testing.expect_value(t, mul_slice(big[:], 0, big[:], 0, out[:], 18, .Half_Up), Error_Code.Overflow)
+	testing.expect_value(t, mul_scalar(big[:], 0, 1 << 62, 0, out[:], 18, .Half_Up), Error_Code.Overflow)
+
+	// 332 * 10^36 exceeds i128.
+	n := [?]i64{332}
+	one := [?]i64{1_000_000_000_000_000_000}
+	testing.expect_value(t, div_slice(n[:], 0, one[:], 18, out[:], 18, .Half_Up), Error_Code.Overflow)
+	testing.expect_value(t, div_scalar(n[:], 0, one[0], 18, out[:], 18, .Half_Up), Error_Code.Overflow)
+
+	// Same scales, but the result fits.
+	n[0] = -9
+	testing.expect_value(t, div_slice(n[:], 0, one[:], 18, out[:], 18, .Half_Up), Error_Code.Ok)
+	testing.expect_value(t, out[0], i64(-9_000_000_000_000_000_000))
+}

@@ -13,9 +13,11 @@ from decimal import (
 from typing import Self
 
 from fixedpy._bindings import I64Ptr, U32Ptr, U64Ptr, U8Ptr, get_lib
-from fixedpy.enums import Rounding, check_status
+from fixedpy.enums import ErrorCode, Rounding, check_status
 
 MAX_SCALE = 18
+I64_MIN = -(1 << 63)
+I64_MAX = (1 << 63) - 1
 ScalarLike = int | str | Decimal
 
 _DECIMAL_ROUNDING_MAP: dict[Rounding, str] = {
@@ -39,31 +41,35 @@ def _u64_ptr(buf: array) -> ctypes.POINTER(ctypes.c_uint64):
     return ctypes.cast(buf.buffer_info()[0], U64Ptr)
 
 
-def _parse_scalar(
-    value: ScalarLike,
-    scale: int | None = None,
-    rounding: Rounding = Rounding.HALF_UP,
-) -> tuple[int, int]:
-    """Convert an int, str, or Decimal into (raw_i64, scale)."""
+def _check_i64(raw: int) -> int:
+    """Reject values ctypes would otherwise silently wrap to 64 bits."""
+    if not (I64_MIN <= raw <= I64_MAX):
+        raise OverflowError("scalar does not fit in fixed-point i64")
+    return raw
+
+
+def _parse_scalar(value: ScalarLike) -> tuple[int, int]:
+    """Convert an int, str, or Decimal into an exact (raw, scale) pair.
+
+    ``scale`` is the smallest that represents the value exactly. ``raw`` is
+    not range-checked; pass it through ``_check_i64`` before calling Odin.
+    """
     if isinstance(value, int) and not isinstance(value, bool):
-        if scale is None:
-            return value, 0
-        return value * (10**scale), scale
+        return value, 0
 
     dec = value if isinstance(value, Decimal) else Decimal(str(value).strip())
-    if scale is None:
-        exp = dec.as_tuple().exponent
-        if not isinstance(exp, int):
-            raise ValueError(f"Non-finite decimal is not supported: {value!r}")
-        inferred = max(0, -exp)
-        if inferred > MAX_SCALE:
-            raise ValueError(f"Scalar scale {inferred} exceeds MAX_SCALE ({MAX_SCALE})")
-        raw = int(dec * (10**inferred))
-        return raw, inferred
+    exp = dec.as_tuple().exponent
+    if not isinstance(exp, int):
+        raise ValueError(f"Non-finite decimal is not supported: {value!r}")
 
-    quant = Decimal(1).scaleb(-scale)
-    quantized = dec.quantize(quant, rounding=_DECIMAL_ROUNDING_MAP[rounding])
-    raw = int(quantized * (10**scale))
+    scale = max(0, -exp)
+    num, den = dec.as_integer_ratio()
+    raw = num * 10**scale // den  # always exact
+    while scale > 0 and raw % 10 == 0:
+        raw //= 10
+        scale -= 1
+    if scale > MAX_SCALE:
+        raise ValueError(f"Scalar scale {scale} exceeds MAX_SCALE ({MAX_SCALE})")
     return raw, scale
 
 
@@ -151,6 +157,8 @@ class FixedArray:
             ctypes.byref(parsed),
         )
         check_status(rc, "from_strings")
+        if parsed.value != n:  # e.g. [""] joins to an empty payload
+            check_status(ErrorCode.PARSE_ERROR, "from_strings")
         return cls(out, scale=scale)
 
     @classmethod
@@ -278,6 +286,18 @@ class FixedArray:
         rhs = other if other._scale == target else other.quantize(target)
         return lhs, rhs
 
+    def _add_scalar(self, value: ScalarLike, sign: int, context: str) -> Self:
+        """Add ``sign * value`` exactly, widening the scale only if needed."""
+        raw_s, scale_s = _parse_scalar(value)
+        lhs = self if scale_s <= self._scale else self.quantize(scale_s)
+        raw_s = _check_i64(sign * raw_s * 10 ** (lhs._scale - scale_s))
+        out = array("q", [0]) * len(lhs)
+        rc = get_lib().fixedpy_add_scalar(
+            len(lhs), _i64_ptr(lhs._data), raw_s, _i64_ptr(out),
+        )
+        check_status(rc, context)
+        return type(self)(out, scale=lhs._scale)
+
     # --- Elementwise & scalar arithmetic ----------------------------------
 
     def add(self, other: "FixedArray | ScalarLike") -> Self:
@@ -290,13 +310,7 @@ class FixedArray:
             check_status(rc, "add")
             return type(self)(out, scale=lhs._scale)
 
-        raw_s, _ = _parse_scalar(other, scale=self._scale)
-        out = array("q", [0]) * len(self)
-        rc = get_lib().fixedpy_add_scalar(
-            len(self), _i64_ptr(self._data), raw_s, _i64_ptr(out),
-        )
-        check_status(rc, "add_scalar")
-        return type(self)(out, scale=self._scale)
+        return self._add_scalar(other, 1, "add_scalar")
 
     def sub(self, other: "FixedArray | ScalarLike") -> Self:
         if isinstance(other, FixedArray):
@@ -308,13 +322,7 @@ class FixedArray:
             check_status(rc, "sub")
             return type(self)(out, scale=lhs._scale)
 
-        raw_s, _ = _parse_scalar(other, scale=self._scale)
-        out = array("q", [0]) * len(self)
-        rc = get_lib().fixedpy_add_scalar(
-            len(self), _i64_ptr(self._data), -raw_s, _i64_ptr(out),
-        )
-        check_status(rc, "sub_scalar")
-        return type(self)(out, scale=self._scale)
+        return self._add_scalar(other, -1, "sub_scalar")
 
     def mul(
         self,
@@ -340,6 +348,7 @@ class FixedArray:
             return type(self)(out, scale=target_scale)
 
         raw_s, scale_s = _parse_scalar(other)
+        _check_i64(raw_s)
         rc = get_lib().fixedpy_mul_scalar(
             len(self),
             _i64_ptr(self._data), self._scale,
@@ -374,6 +383,7 @@ class FixedArray:
             return type(self)(out, scale=target_scale)
 
         raw_s, scale_s = _parse_scalar(other)
+        _check_i64(raw_s)
         rc = get_lib().fixedpy_div_scalar(
             len(self),
             _i64_ptr(self._data), self._scale,

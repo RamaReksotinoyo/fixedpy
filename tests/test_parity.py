@@ -6,6 +6,7 @@ from decimal import (
     ROUND_HALF_EVEN,
     ROUND_HALF_UP,
 )
+from fractions import Fraction
 import itertools
 import random
 
@@ -169,3 +170,68 @@ def test_error_handling() -> None:
     # Group out of range
     with pytest.raises(IndexError):
         a.group_sum([5], num_groups=3)
+
+
+@pytest.mark.parametrize("scalar", [2**63, 2**64, 2**64 + 3, -(2**63) - 1, str(2**64), Decimal(2**64)])
+def test_out_of_range_scalars_raise(scalar) -> None:
+    a = FixedArray.from_strings(["1.00"], scale=2)
+    for op in (a.add, a.sub, a.mul, a.div):
+        with pytest.raises(OverflowError):
+            op(scalar)
+
+
+def test_sub_scalar_i64_min_raises() -> None:
+    # -(-2**63) does not fit in i64
+    with pytest.raises(OverflowError):
+        FixedArray.from_raw([0], scale=0).sub(-(2**63))
+
+
+@pytest.mark.parametrize("op", ["mul", "div"])
+@pytest.mark.parametrize("use_scalar", [False, True])
+def test_extreme_values_are_exact_or_raise(op: str, use_scalar: bool) -> None:
+    """Across all scales and magnitudes: the exact answer or OverflowError, never a wrap."""
+    rng = random.Random(987)
+    outcomes = {"ok": 0, "overflow": 0}
+    for _ in range(5_000):
+        sa, sb, so = (rng.randint(0, 18) for _ in range(3))
+        # Mix in powers of 2 and 10: those are what wrap i128 back into i64 range.
+        a, b = (
+            rng.choice([-1, 1])
+            * rng.choice([rng.randint(1, 2 ** rng.randint(1, 63) - 1), 2 ** rng.randint(0, 62), 10 ** rng.randint(0, 18)])
+            for _ in range(2)
+        )
+        x, y = Fraction(a, 10**sa), Fraction(b, 10**sb)
+        exact = (x * y if op == "mul" else x / y) * 10**so
+        expected = int(exact)  # truncates toward zero, like Rounding.DOWN
+
+        rhs = Decimal(b).scaleb(-sb) if use_scalar else FixedArray.from_raw([b], scale=sb)
+        call = getattr(FixedArray.from_raw([a], scale=sa), op)
+        if -(2**63) <= expected < 2**63:
+            assert call(rhs, out_scale=so, rounding=Rounding.DOWN).raw[0] == expected
+            outcomes["ok"] += 1
+        else:
+            with pytest.raises(OverflowError):
+                call(rhs, out_scale=so, rounding=Rounding.DOWN)
+            outcomes["overflow"] += 1
+    assert min(outcomes.values()) > 100
+
+
+@pytest.mark.parametrize("values", [[""], ["", ""], ["1.00", ""], [" "]])
+def test_empty_strings_raise(values: list[str]) -> None:
+    with pytest.raises(ValueError):
+        FixedArray.from_strings(values, scale=2)
+
+
+def test_add_sub_scalar_is_exact() -> None:
+    a = FixedArray.from_strings(["1.00"], scale=2)
+
+    # Widens to the scalar's scale instead of rounding, like FixedArray + FixedArray
+    assert (a + "0.005") == FixedArray.from_strings(["1.005"], scale=3)
+    assert (a - Decimal("0.005")) == FixedArray.from_strings(["0.995"], scale=3)
+
+    # Keeps the array's scale when the scalar already fits it exactly
+    assert (a + "0.5000") == FixedArray.from_strings(["1.50"], scale=2)
+    assert (a + 1) == FixedArray.from_strings(["2.00"], scale=2)
+
+    with pytest.raises(ValueError):
+        a + "0.0000000000000000001"  # needs scale 19
