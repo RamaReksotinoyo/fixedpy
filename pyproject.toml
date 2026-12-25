@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fixedpy"
+version = "0.1.0"
+description = "Vectorized exact fixed-point arrays for Python, powered by Odin."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["fixedpy"]
+artifacts = [
+    "fixedpy/_native/*.dylib",
+    "fixedpy/_native/*.so",
+    "fixedpy/_native/*.dll",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+build/
+fixedpy/_native/*.dylib
+fixedpy/_native/*.so
+fixedpy/_native/*.dll
+.DS_Store
