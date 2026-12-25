@@ -9,15 +9,18 @@ Rules followed:
 from array import array
 from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP
+import ctypes
 import itertools
 import json
 import platform
 import random
-import resource
 import statistics
 import subprocess
 import sys
 import time
+
+if platform.system() != "Windows":
+    import resource
 
 from fixedpy import FixedArray, Rounding
 
@@ -120,9 +123,33 @@ def run_speed_suite(n: int, num_groups: int = 1_000, runs: int = 5) -> None:
 
 
 def _rss_mb() -> float:
+    system = platform.system()
+    if system == "Windows":
+        class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("cb", ctypes.c_uint32),
+                ("PageFaultCount", ctypes.c_uint32),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        counters = PROCESS_MEMORY_COUNTERS()
+        counters.cb = ctypes.sizeof(counters)
+        handle = ctypes.windll.kernel32.GetCurrentProcess()  # type: ignore[attr-defined]
+        ctypes.windll.psapi.GetProcessMemoryInfo(  # type: ignore[attr-defined]
+            handle, ctypes.byref(counters), counters.cb
+        )
+        return counters.PeakWorkingSetSize / (1024 * 1024)
+
     raw = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     # macOS reports bytes; Linux reports kilobytes.
-    return raw / (1024 * 1024) if platform.system() == "Darwin" else raw / 1024
+    return raw / (1024 * 1024) if system == "Darwin" else raw / 1024
 
 
 def _memory_worker(engine: str, n: int) -> None:
