@@ -1,3 +1,4 @@
+from array import array
 from decimal import (
     Decimal,
     ROUND_CEILING,
@@ -235,3 +236,79 @@ def test_add_sub_scalar_is_exact() -> None:
 
     with pytest.raises(ValueError):
         a + "0.0000000000000000001"  # needs scale 19
+
+
+def test_reverse_sub_and_div() -> None:
+    a = FixedArray.from_strings(["25.00", "-50.00", "3.00"], scale=2)
+
+    # 100 - arr
+    rsub = 100 - a
+    assert rsub.scale == 2
+    assert rsub.to_decimals() == [Decimal("75.00"), Decimal("150.00"), Decimal("97.00")]
+
+    # Widens scale when left scalar has higher precision
+    rsub_wide = "100.005" - a
+    assert rsub_wide.scale == 3
+    assert rsub_wide.to_decimals() == [Decimal("75.005"), Decimal("150.005"), Decimal("97.005")]
+
+    # 100 / arr (ROUND_HALF_UP at scale 2: 100 / 3 = 33.33)
+    rdiv = 100 / a
+    assert rdiv.scale == 2
+    assert rdiv.to_decimals() == [Decimal("4.00"), Decimal("-2.00"), Decimal("33.33")]
+
+    # Explicit rounding on rdiv
+    assert a.rdiv(100, out_scale=2, rounding=Rounding.CEIL).to_decimals() == [
+        Decimal("4.00"),
+        Decimal("-2.00"),
+        Decimal("33.34"),
+    ]
+
+    # Division by zero
+    with pytest.raises(ZeroDivisionError):
+        _ = 100 / FixedArray.from_strings(["1.00", "0.00"], scale=2)
+
+
+@pytest.mark.parametrize("bad", [0.1, 1.5, True, False])
+def test_float_and_bool_scalars_rejected(bad) -> None:
+    a = FixedArray.from_strings(["10.00"], scale=2)
+    for fn in (
+        lambda: a + bad,
+        lambda: bad + a,
+        lambda: a - bad,
+        lambda: bad - a,
+        lambda: a * bad,
+        lambda: bad * a,
+        lambda: a / bad,
+        lambda: bad / a,
+    ):
+        with pytest.raises(TypeError):
+            fn()
+
+
+def test_extreme_decimal_exponents_do_not_hang() -> None:
+    a = FixedArray.from_strings(["1.00"], scale=2)
+    with pytest.raises(ValueError):
+        _ = a + Decimal("1E-1000000")
+    with pytest.raises(OverflowError):
+        _ = a + Decimal("1E+1000000")
+
+
+def test_from_raw_copy_semantics() -> None:
+    buf = array("q", [100, 200])
+    copied = FixedArray.from_raw(buf, scale=2)
+    shared = FixedArray.from_raw(buf, scale=2, copy=False)
+
+    buf[0] = 999
+    assert copied.to_decimals() == [Decimal("1.00"), Decimal("2.00")]
+    assert shared.to_decimals() == [Decimal("9.99"), Decimal("2.00")]
+
+
+def test_from_bytes_trailing_newline() -> None:
+    arr1 = FixedArray.from_bytes(b"10.00\n20.50\n", scale=2)
+    assert arr1.to_decimals() == [Decimal("10.00"), Decimal("20.50")]
+
+    arr2 = FixedArray.from_bytes(b"10.00\r\n-5.25\r\n", count=2, scale=2)
+    assert arr2.to_decimals() == [Decimal("10.00"), Decimal("-5.25")]
+
+    empty = FixedArray.from_bytes(b"", scale=2)
+    assert len(empty) == 0

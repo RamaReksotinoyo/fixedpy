@@ -42,6 +42,9 @@ def get_lib() -> ctypes.CDLL:
     lib.fixedpy_add_scalar.argtypes = [ctypes.c_int64, I64Ptr, ctypes.c_int64, I64Ptr]
     lib.fixedpy_add_scalar.restype = ctypes.c_int32
 
+    lib.fixedpy_sub_from_scalar.argtypes = [ctypes.c_int64, ctypes.c_int64, I64Ptr, I64Ptr]
+    lib.fixedpy_sub_from_scalar.restype = ctypes.c_int32
+
     lib.fixedpy_neg.argtypes = [ctypes.c_int64, I64Ptr, I64Ptr]
     lib.fixedpy_neg.restype = ctypes.c_int32
 
@@ -88,6 +91,15 @@ def get_lib() -> ctypes.CDLL:
         ctypes.c_int32,
     ]
     lib.fixedpy_div_scalar.restype = ctypes.c_int32
+
+    lib.fixedpy_div_from_scalar.argtypes = [
+        ctypes.c_int64,
+        ctypes.c_int64, ctypes.c_int32,
+        I64Ptr, ctypes.c_int32,
+        I64Ptr, ctypes.c_int32,
+        ctypes.c_int32,
+    ]
+    lib.fixedpy_div_from_scalar.restype = ctypes.c_int32
 
     # Aggregations
     lib.fixedpy_sum.argtypes = [

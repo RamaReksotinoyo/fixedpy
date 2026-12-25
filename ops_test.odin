@@ -67,3 +67,25 @@ test_i128_intermediate_overflow :: proc(t: ^testing.T) {
 	testing.expect_value(t, div_slice(n[:], 0, one[:], 18, out[:], 18, .Half_Up), Error_Code.Ok)
 	testing.expect_value(t, out[0], i64(-9_000_000_000_000_000_000))
 }
+
+@(test)
+test_reverse_scalar_ops :: proc(t: ^testing.T) {
+	a := [?]i64{25_00, -50_00, 100_00}
+	out: [3]i64
+
+	testing.expect_value(t, sub_from_scalar(100_00, a[:], out[:]), Error_Code.Ok)
+	testing.expect_value(t, out[0], i64(75_00))
+	testing.expect_value(t, out[1], i64(150_00))
+	testing.expect_value(t, out[2], i64(0))
+
+	// 100 / [25.00, -50.00, 100.00] -> [4.00, -2.00, 1.00]
+	testing.expect_value(t, div_from_scalar(100, 0, a[:], 2, out[:], 2, .Half_Up), Error_Code.Ok)
+	testing.expect_value(t, out[0], i64(4_00))
+	testing.expect_value(t, out[1], i64(-2_00))
+	testing.expect_value(t, out[2], i64(1_00))
+
+	// Division by zero takes precedence even if scalar * factor would overflow i128.
+	zero := [?]i64{0}
+	z_out: [1]i64
+	testing.expect_value(t, div_from_scalar(332, 0, zero[:], 18, z_out[:], 18, .Half_Up), Error_Code.Division_By_Zero)
+}

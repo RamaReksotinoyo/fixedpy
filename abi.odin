@@ -28,6 +28,15 @@ fixedpy_add_scalar :: proc "c" (n: i64, a: [^]i64, scalar: i64, out: [^]i64) -> 
 }
 
 @(export)
+fixedpy_sub_from_scalar :: proc "c" (n: i64, scalar: i64, a: [^]i64, out: [^]i64) -> i32 {
+	if n < 0 {
+		return i32(Error_Code.Invalid_Arg)
+	}
+	cnt := int(n)
+	return i32(sub_from_scalar(scalar, a[:cnt], out[:cnt]))
+}
+
+@(export)
 fixedpy_neg :: proc "c" (n: i64, a, out: [^]i64) -> i32 {
 	if n < 0 {
 		return i32(Error_Code.Invalid_Arg)
@@ -131,6 +140,24 @@ fixedpy_div_scalar :: proc "c" (
 	}
 	cnt := int(n)
 	return i32(div_scalar(a[:cnt], scale_a, scalar, scale_s, out[:cnt], out_scale, Rounding(mode)))
+}
+
+@(export)
+fixedpy_div_from_scalar :: proc "c" (
+	n:         i64,
+	scalar:    i64,
+	scale_s:   i32,
+	a:         [^]i64,
+	scale_a:   i32,
+	out:       [^]i64,
+	out_scale: i32,
+	mode:      i32,
+) -> i32 {
+	if n < 0 {
+		return i32(Error_Code.Invalid_Arg)
+	}
+	cnt := int(n)
+	return i32(div_from_scalar(scalar, scale_s, a[:cnt], scale_a, out[:cnt], out_scale, Rounding(mode)))
 }
 
 @(export)

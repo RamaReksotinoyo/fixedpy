@@ -51,25 +51,50 @@ def _check_i64(raw: int) -> int:
 def _parse_scalar(value: ScalarLike) -> tuple[int, int]:
     """Convert an int, str, or Decimal into an exact (raw, scale) pair.
 
+    Floats and booleans are rejected to prevent silent binary floating-point error.
     ``scale`` is the smallest that represents the value exactly. ``raw`` is
     not range-checked; pass it through ``_check_i64`` before calling Odin.
     """
-    if isinstance(value, int) and not isinstance(value, bool):
+    if isinstance(value, (bool, float)):
+        raise TypeError(
+            f"Unsupported scalar type {type(value).__name__!r}; "
+            "use int, str, or Decimal for exact fixed-point math"
+        )
+    if isinstance(value, int):
         return value, 0
+    if not isinstance(value, (str, Decimal)):
+        raise TypeError(
+            f"Unsupported scalar type {type(value).__name__!r}; "
+            "use int, str, or Decimal"
+        )
 
-    dec = value if isinstance(value, Decimal) else Decimal(str(value).strip())
-    exp = dec.as_tuple().exponent
-    if not isinstance(exp, int):
+    dec = value if isinstance(value, Decimal) else Decimal(value.strip())
+    tup = dec.as_tuple()
+    if not isinstance(tup.exponent, int):
         raise ValueError(f"Non-finite decimal is not supported: {value!r}")
 
+    digits = tup.digits
+    exp = tup.exponent
+    end = len(digits)
+    while end > 0 and digits[end - 1] == 0:
+        end -= 1
+        exp += 1
+    if end == 0:
+        return 0, 0
+
     scale = max(0, -exp)
-    num, den = dec.as_integer_ratio()
-    raw = num * 10**scale // den  # always exact
-    while scale > 0 and raw % 10 == 0:
-        raw //= 10
-        scale -= 1
     if scale > MAX_SCALE:
         raise ValueError(f"Scalar scale {scale} exceeds MAX_SCALE ({MAX_SCALE})")
+    if exp > 0 and end + exp > 20:
+        raise OverflowError("scalar does not fit in fixed-point i64")
+
+    raw = 0
+    for d in digits[:end]:
+        raw = raw * 10 + d
+    if exp > 0:
+        raw *= 10**exp
+    if tup.sign:
+        raw = -raw
     return raw, scale
 
 
@@ -124,10 +149,21 @@ class FixedArray:
         return cls(array("q", [0]) * length, scale=scale)
 
     @classmethod
-    def from_raw(cls, values: array | Iterable[int], scale: int = 4) -> Self:
-        """Create a FixedArray from already-scaled integer values."""
-        buf = values if isinstance(values, array) and values.typecode == "q" else array("q", values)
-        return cls(buf, scale=scale)
+    def from_raw(
+        cls,
+        values: array | Iterable[int],
+        scale: int = 4,
+        *,
+        copy: bool = True,
+    ) -> Self:
+        """Create a FixedArray from already-scaled integer values.
+
+        Copies ``values`` by default so later edits to a caller's ``array('q')``
+        do not mutate this FixedArray. Pass ``copy=False`` to share the buffer.
+        """
+        if not copy and isinstance(values, array) and values.typecode == "q":
+            return cls(values, scale=scale)
+        return cls(array("q", values), scale=scale)
 
     @classmethod
     def from_strings(
@@ -165,20 +201,31 @@ class FixedArray:
     def from_bytes(
         cls,
         payload: bytes | bytearray,
-        count: int,
+        count: int | None = None,
         *,
         delim: bytes = b"\n",
         scale: int = 4,
         rounding: Rounding = Rounding.HALF_UP,
     ) -> Self:
-        """Parse a pre-delimited ASCII byte buffer directly in Odin."""
+        """Parse a pre-delimited ASCII byte buffer directly in Odin.
+
+        A single trailing delimiter (e.g. a file's final newline) is ignored.
+        """
         if len(delim) != 1:
             raise ValueError("delim must be a single byte")
-        if count == 0:
+        if payload.endswith(delim):
+            payload = payload[:-1]
+        if len(payload) == 0:
+            if count is not None and count != 0:
+                check_status(ErrorCode.PARSE_ERROR, "from_bytes")
+            return cls.zeros(0, scale=scale)
+
+        cap = payload.count(delim) + 1 if count is None else count
+        if cap == 0:
             return cls.zeros(0, scale=scale)
 
         buf = (ctypes.c_uint8 * len(payload)).from_buffer_copy(payload)
-        out = array("q", [0]) * count
+        out = array("q", [0]) * cap
         parsed = ctypes.c_int64(0)
 
         rc = get_lib().fixedpy_parse_delimited(
@@ -188,11 +235,11 @@ class FixedArray:
             scale,
             int(rounding),
             _i64_ptr(out),
-            count,
+            cap,
             ctypes.byref(parsed),
         )
         check_status(rc, "from_bytes")
-        if parsed.value != count:
+        if parsed.value != cap:
             out = out[: parsed.value]
         return cls(out, scale=scale)
 
@@ -394,6 +441,40 @@ class FixedArray:
         check_status(rc, "div_scalar")
         return type(self)(out, scale=target_scale)
 
+    def rsub(self, scalar: ScalarLike) -> Self:
+        """Compute ``scalar - self`` exactly, widening the scale only if needed."""
+        raw_s, scale_s = _parse_scalar(scalar)
+        rhs = self if scale_s <= self._scale else self.quantize(scale_s)
+        raw_s = _check_i64(raw_s * 10 ** (rhs._scale - scale_s))
+        out = array("q", [0]) * len(rhs)
+        rc = get_lib().fixedpy_sub_from_scalar(
+            len(rhs), raw_s, _i64_ptr(rhs._data), _i64_ptr(out),
+        )
+        check_status(rc, "rsub")
+        return type(self)(out, scale=rhs._scale)
+
+    def rdiv(
+        self,
+        scalar: ScalarLike,
+        *,
+        out_scale: int | None = None,
+        rounding: Rounding = Rounding.HALF_UP,
+    ) -> Self:
+        """Compute ``scalar / self`` with exact ``i128`` rounding."""
+        target_scale = self._scale if out_scale is None else out_scale
+        raw_s, scale_s = _parse_scalar(scalar)
+        _check_i64(raw_s)
+        out = array("q", [0]) * len(self)
+        rc = get_lib().fixedpy_div_from_scalar(
+            len(self),
+            raw_s, scale_s,
+            _i64_ptr(self._data), self._scale,
+            _i64_ptr(out), target_scale,
+            int(rounding),
+        )
+        check_status(rc, "rdiv")
+        return type(self)(out, scale=target_scale)
+
     def __add__(self, other: "FixedArray | ScalarLike") -> Self:
         return self.add(other)
 
@@ -403,6 +484,9 @@ class FixedArray:
     def __sub__(self, other: "FixedArray | ScalarLike") -> Self:
         return self.sub(other)
 
+    def __rsub__(self, other: ScalarLike) -> Self:
+        return self.rsub(other)
+
     def __mul__(self, other: "FixedArray | ScalarLike") -> Self:
         return self.mul(other)
 
@@ -411,6 +495,9 @@ class FixedArray:
 
     def __truediv__(self, other: "FixedArray | ScalarLike") -> Self:
         return self.div(other)
+
+    def __rtruediv__(self, other: ScalarLike) -> Self:
+        return self.rdiv(other)
 
     def __neg__(self) -> Self:
         out = array("q", [0]) * len(self)
