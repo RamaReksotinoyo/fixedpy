@@ -1,0 +1,120 @@
+name: Build & Release Wheels
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-wheels:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            os: ubuntu-22.04
+            odin_asset: linux-amd64
+            lib_name: libfixedpy.so
+            wheel_plat: manylinux_2_35_x86_64
+          - label: linux-arm64
+            os: ubuntu-22.04-arm
+            odin_asset: linux-arm64
+            lib_name: libfixedpy.so
+            wheel_plat: manylinux_2_35_aarch64
+          - label: macos-arm64
+            os: macos-14
+            odin_asset: macos-arm64
+            lib_name: libfixedpy.dylib
+            wheel_plat: macosx_11_0_arm64
+          - label: windows-x64
+            os: windows-latest
+            odin_asset: windows-amd64
+            lib_name: fixedpy.dll
+            wheel_plat: win_amd64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Odin (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL=$(curl -fsSL https://api.github.com/repos/odin-lang/Odin/releases/latest \
+            | python3 -c "import sys, json; assets = json.load(sys.stdin)['assets']; print(next(a['browser_download_url'] for a in assets if '${{ matrix.odin_asset }}' in a['name'] and a['name'].endswith('.tar.gz')))")
+          mkdir -p "$HOME/odin-dist"
+          curl -fsSL "$URL" | tar -xz -C "$HOME/odin-dist" --strip-components=1
+          echo "$HOME/odin-dist" >> "$GITHUB_PATH"
+
+      - name: Install Odin (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $release = Invoke-RestMethod https://api.github.com/repos/odin-lang/Odin/releases/latest
+          $asset = $release.assets | Where-Object { $_.name -like "*windows-amd64*.zip" } | Select-Object -First 1
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile odin.zip
+          Expand-Archive -Path odin.zip -DestinationPath "$HOME\odin-dist" -Force
+          $odinDir = (Get-ChildItem "$HOME\odin-dist" -Filter "odin.exe" -Recurse | Select-Object -First 1).DirectoryName
+          "$odinDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Run Odin tests & build native library (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          odin version
+          odin test .
+          mkdir -p fixedpy/_native
+          odin build . -build-mode:shared -o:speed -out:fixedpy/_native/${{ matrix.lib_name }}
+
+      - name: Run Odin tests & build native library (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          odin version
+          odin test .
+          New-Item -ItemType Directory -Force -Path fixedpy\_native | Out-Null
+          odin build . -build-mode:shared -o:speed -out:fixedpy\_native\${{ matrix.lib_name }}
+
+      - name: Run Python parity tests
+        run: |
+          uv sync
+          uv run pytest -v
+
+      - name: Build platform wheel
+        env:
+          FIXEDPY_WHEEL_PLAT: ${{ matrix.wheel_plat }}
+        run: uv build --wheel
+
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.label }}
+          path: dist/*.whl
+
+  release:
+    needs: build-wheels
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all wheels
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.whl
+          generate_release_notes: true
