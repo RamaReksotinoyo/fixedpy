@@ -49,9 +49,14 @@ jobs:
       - name: Install Odin (Linux / macOS)
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          URL=$(curl -fsSL https://api.github.com/repos/odin-lang/Odin/releases/latest \
+          URL=$(curl -fsSL \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/odin-lang/Odin/releases/latest \
             | python3 -c "import sys, json; assets = json.load(sys.stdin)['assets']; print(next(a['browser_download_url'] for a in assets if '${{ matrix.odin_asset }}' in a['name'] and a['name'].endswith('.tar.gz')))")
           mkdir -p "$HOME/odin-dist"
           curl -fsSL "$URL" | tar -xz -C "$HOME/odin-dist" --strip-components=1
@@ -60,8 +65,11 @@ jobs:
       - name: Install Odin (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $release = Invoke-RestMethod https://api.github.com/repos/odin-lang/Odin/releases/latest
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/vnd.github+json" }
+          $release = Invoke-RestMethod -Headers $headers https://api.github.com/repos/odin-lang/Odin/releases/latest
           $asset = $release.assets | Where-Object { $_.name -like "*windows-amd64*.zip" } | Select-Object -First 1
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile odin.zip
           Expand-Archive -Path odin.zip -DestinationPath "$HOME\odin-dist" -Force
