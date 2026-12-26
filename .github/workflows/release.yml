@@ -28,7 +28,7 @@ jobs:
             lib_name: libfixedpy.so
             wheel_plat: manylinux_2_35_aarch64
           - label: macos-arm64
-            os: macos-14
+            os: macos-latest
             odin_asset: macos-arm64
             lib_name: libfixedpy.dylib
             wheel_plat: macosx_11_0_arm64
