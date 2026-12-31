@@ -1,5 +1,8 @@
 # fixedpy
 
+[![PyPI](https://img.shields.io/pypi/v/fixedpy.svg)](https://pypi.org/project/fixedpy/)
+[![CI](https://github.com/RamaReksotinoyo/fixedpy/actions/workflows/ci.yml/badge.svg)](https://github.com/RamaReksotinoyo/fixedpy/actions/workflows/ci.yml)
+
 > Early release (`v0.1.0`) — API may evolve before `1.0`.
 
 Does Python consume more memory and run slower on heavy numeric loops? **Yes.**
@@ -54,6 +57,17 @@ Measured on **Apple M1** (`macOS 26.3.1`, **Python 3.15.2**, **Odin `dev-2026-05
 * `fixedpy` (Odin): **148.7 MB** (**4.1× less total process RAM**)
 
 *(Both RSS totals include the Python interpreter and the 1,000,000 raw input strings, so the memory reduction on the numeric arrays themselves is even larger than 4.1×.)*
+
+## Installation
+
+Prebuilt wheels are available on [PyPI](https://pypi.org/project/fixedpy/) for **macOS (arm64)**, **Linux (x86_64 & arm64)**, and **Windows (x64)** — **no Odin compiler required**:
+
+```bash
+uv add fixedpy
+# or
+pip install fixedpy
+```
+
 ## Usage
 
 ```python

@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  test:
+    name: Odin & Python Tests (Linux x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Odin
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          URL=$(curl -fsSL \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/odin-lang/Odin/releases/latest \
+            | python3 -c "import sys, json; assets = json.load(sys.stdin)['assets']; print(next(a['browser_download_url'] for a in assets if 'linux-amd64' in a['name'] and a['name'].endswith('.tar.gz')))")
+          mkdir -p "$HOME/odin-dist"
+          curl -fsSL "$URL" | tar -xz -C "$HOME/odin-dist" --strip-components=1
+          echo "$HOME/odin-dist" >> "$GITHUB_PATH"
+
+      - name: Run Odin tests & build native library
+        run: |
+          odin version
+          odin test .
+          mkdir -p fixedpy/_native
+          odin build . -build-mode:shared -o:speed -out:fixedpy/_native/libfixedpy.so
+
+      - name: Run Python parity tests
+        run: |
+          uv sync
+          uv run pytest -v
